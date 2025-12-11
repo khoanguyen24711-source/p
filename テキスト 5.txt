@@ -1,0 +1,624 @@
+-- KRNL/Executor専用コード (最終修正版 - 構文エラー/フリーズ対策済み)
+
+local Players = game.Players
+local LocalPlayer = game.Players.LocalPlayer
+local UserInputService = game:GetService("UserInputService") 
+local RunService = game:GetService("RunService") 
+local StarterGui = game:GetService("StarterGui") 
+
+-- 1. 修正点: キャラクター待機処理をコメントアウト (GUIが表示されない問題の可能性を排除)
+-- if not LocalPlayer.Character then
+--    LocalPlayer.CharacterAdded:Wait()
+-- end
+
+-- ===================================================================
+-- ⚠️ ユーザーIDガードレール
+-- (ここにあなたのユーザーIDが正確に入っているか再確認してください)
+-- ===================================================================
+local ADMIN_USER_IDS = {
+    [9258172800] = true,
+    -- [ここにあなたのユーザーID] = true,  👈 自分のIDを正確に入力！
+}
+
+if not ADMIN_USER_IDS[LocalPlayer.UserId] then 
+    return 
+end
+
+-- ===================================================================
+-- 🎵 ミュージックプレイヤーの基本設定 
+-- ===================================================================
+
+local Music = Instance.new("Sound")
+Music.Volume = 1.0 
+Music.Looped = true
+Music.PlaybackSpeed = 1.0 
+local CurrentAudioID = ""
+local MusicGuiInstance = nil 
+local CodeListGuiInstance = nil 
+local DistortionEffect = nil 
+
+local MAX_VOLUME = 5.0 
+local MAX_RATE = 3.0   
+local MIN_RATE = 0.1   
+local HANDLE_SIZE_SCALE = 0.15 
+
+-- ===================================================================
+-- 🎶 音楽プリセットリスト (全角スペースを修正済み)
+-- ===================================================================
+local AUDIO_PRESETS = {
+    -- 既存のリスト (12個)
+    {id = "103504594968244", name = "戦争の絶望"},
+    {id = "70787882418532", name = "夏の思い出"},
+    {id = "16190783444", name = "チピチピfunk"},
+    {id = "76348639434772", name = "人生というものの、"},
+    {id = "110788401793874", name = "2020年の懐い曲"},
+    {id = "15689451063", name = "gigachad2"},
+    {id = "130235435158600", name = "ラストサフール1"},
+    {id = "85616057072495", name = "she is home fess!"},
+    {id = "81815887995149", name = "tum tata!funk"},
+    {id = "15689448519", name = "gigachad1"},
+    {id = "16190782181", name = "天才という概念"},
+    {id = "76400196481599", name = "last sahor2"},
+    {id = "76819270320985", name = "f-l-y miku"},
+    {id = "73859601978760", name = "woow,wooowfunk"},
+    {id = "99954122187976", name = "男が好きなやつ"},
+    {id = "120785124326826", name = "アイムソーラッキー✌️"},
+    {id = "6070263388", name = "aaaaaaaa!"},
+    {id = "119544895932693", name = "中国変なやつ🇨🇳"},
+    {id = "71934965392436", name = "ミクミク覚醒"},
+    {id = "109288461793825", name = "タリトマヘルううう！funk"},
+    {id = "106713398673658", name = "悲しい時はこれを聞け"},
+    {id = "118297487529239", name = "スーパーマンfunk"},
+    {id = "87774874304863", name = "ロシアfunk"},
+    {id = "89519222614780", name = "ミャオミャオ！"},
+    {id = "71885597005603", name = "キャンディーランド"},
+    {id = "95046091312570", name = "キパ！funk"},
+    {id = "15689446096", name = "ただのfunk"},
+    {id = "130581028268522", name = "なんか知らんfunk"},
+}
+-- ===================================================================
+
+
+local function purgeExistingGUIs()
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+    local GUIs_TO_DELETE = {["MusicPlayerGUI"] = true, ["CodeListGUI"] = true, ["ListWarpGUI"] = true}
+    for _, gui in ipairs(PlayerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and GUIs_TO_DELETE[gui.Name] then
+            gui:Destroy()
+        end
+    end
+end
+purgeExistingGUIs() 
+
+
+local function setupAudioParent(character)
+    if not character then return end
+    
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        Music.Parent = hrp 
+        if Music.IsPlaying then
+            pcall(function()
+                Music:Play()
+            end)
+        end
+    end
+end
+
+-- 2. 修正点: loadAudio 関数から Music.Loaded:Wait() を削除し、非同期処理に切り替え
+local function loadAudio(id)
+    if not MusicGuiInstance then return end
+    local IDInput = MusicGuiInstance.MusicFrame:FindFirstChild("AudioIDInput")
+    local PlayStopButton = MusicGuiInstance.MusicFrame:FindFirstChild("PlayStopButton")
+
+    if tonumber(id) then
+        CurrentAudioID = id
+        Music.SoundId = "rbxassetid://" .. id
+        if IDInput then IDInput.Text = id end
+        
+        -- Music.Loaded:Wait() を削除し、フリーズしないように変更
+
+        local loadedConnection
+        loadedConnection = Music.Loaded:Connect(function() 
+            setupAudioParent(LocalPlayer.Character) 
+            Music:Stop()
+            if PlayStopButton then
+                PlayStopButton.Text = "▶️"
+                PlayStopButton.BackgroundColor3 = Color3.fromRGB(0, 170, 0)
+            end
+            -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "オーディオID " .. id .. " をロードしました。", Color = Color3.fromRGB(0, 200, 200), FontSize = Enum.FontSize.Size18 })
+            if loadedConnection then loadedConnection:Disconnect() end
+        end)
+        
+        -- 即座にロードが完了した場合の処理 
+        if Music.IsLoaded then
+            -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "オーディオID " .. id .. " をロードしました。", Color = Color3.fromRGB(0, 200, 200), FontSize = Enum.FontSize.Size18 })
+            setupAudioParent(LocalPlayer.Character) 
+            Music:Stop()
+            if PlayStopButton then
+                PlayStopButton.Text = "▶️"
+                PlayStopButton.BackgroundColor3 = Color3.fromRGB(0, 170, 0)
+            end
+            if loadedConnection then loadedConnection:Disconnect() end
+        end
+
+    else
+        -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "無効なAudio IDです。", Color = Color3.new(1, 0, 0), FontSize = Enum.FontSize.Size18 })
+    end
+end
+
+
+local function createCodeListGUI()
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+    if CodeListGuiInstance and PlayerGui:FindFirstChild(CodeListGuiInstance.Name) then
+        CodeListGuiInstance:Destroy()
+    end
+    
+    local CodeListGui = Instance.new("ScreenGui")
+    CodeListGui.Name = "CodeListGUI"
+    CodeListGui.Parent = PlayerGui
+    CodeListGui.IgnoreGuiInset = true
+    CodeListGuiInstance = CodeListGui
+    CodeListGui.Enabled = false 
+
+    local ListFrame = Instance.new("Frame")
+    ListFrame.Name = "CodeListFrame"
+    ListFrame.Size = UDim2.new(0, 250, 0, 300)
+    ListFrame.Position = UDim2.new(0, 520, 0, 100) 
+    ListFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    ListFrame.BorderColor3 = Color3.fromRGB(255, 255, 0)
+    ListFrame.BorderSizePixel = 2
+    ListFrame.ZIndex = 5 
+    ListFrame.Parent = CodeListGui
+
+    local ListTitle = Instance.new("TextLabel")
+    ListTitle.Text = "🎵 Audio Presets (計" .. #AUDIO_PRESETS .. "件)" -- 件数を追加
+    ListTitle.Size = UDim2.new(1, 0, 0, 25)
+    ListTitle.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    ListTitle.TextColor3 = Color3.new(1, 1, 1)
+    ListTitle.Font = Enum.Font.SourceSansBold
+    ListTitle.TextSize = 18
+    ListTitle.ZIndex = 6
+    ListTitle.Parent = ListFrame
+    
+    local CloseButton = Instance.new("TextButton")
+    CloseButton.Name = "CloseListButton"
+    CloseButton.Text = "❌"
+    CloseButton.Size = UDim2.new(0, 25, 0, 25)
+    CloseButton.Position = UDim2.new(1, -25, 0, 0)
+    CloseButton.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+    CloseButton.BackgroundTransparency = 0.2
+    CloseButton.TextColor3 = Color3.new(1, 1, 1)
+    CloseButton.Font = Enum.Font.SourceSansBold
+    CloseButton.TextSize = 16
+    CloseButton.ZIndex = 7 
+    CloseButton.Parent = ListTitle
+
+    CloseButton.MouseButton1Click:Connect(function()
+        CodeListGui.Enabled = false 
+    end)
+    
+    local ScrollFrame = Instance.new("ScrollingFrame")
+    ScrollFrame.Size = UDim2.new(1, 0, 1, -25) 
+    ScrollFrame.Position = UDim2.new(0, 0, 0, 25) 
+    ScrollFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    ScrollFrame.ScrollBarThickness = 6
+    ScrollFrame.ZIndex = 5
+    ScrollFrame.Parent = ListFrame
+    
+    local UIListLayout = Instance.new("UIListLayout")
+    UIListLayout.FillDirection = Enum.FillDirection.Vertical
+    UIListLayout.Padding = UDim.new(0, 2)
+    UIListLayout.Parent = ScrollFrame
+
+    local BUTTON_HEIGHT = 35 
+    local PADDING = 2
+    
+    for i, preset in ipairs(AUDIO_PRESETS) do
+        local PresetButton = Instance.new("TextButton")
+        PresetButton.Name = "Preset_" .. preset.id
+        PresetButton.Text = preset.name .. " (" .. preset.id .. ")"
+        PresetButton.Size = UDim2.new(1, 0, 0, BUTTON_HEIGHT)
+        PresetButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+        PresetButton.TextColor3 = Color3.new(1, 1, 1)
+        PresetButton.Font = Enum.Font.SourceSans
+        PresetButton.TextSize = 14
+        PresetButton.ZIndex = 6 
+        PresetButton.Parent = ScrollFrame
+        
+        PresetButton.MouseButton1Click:Connect(function()
+            loadAudio(preset.id)
+            CodeListGui.Enabled = false
+        end)
+    end
+    
+    local totalContentHeight = (#AUDIO_PRESETS * BUTTON_HEIGHT) + ((#AUDIO_PRESETS - 1) * PADDING)
+    ScrollFrame.CanvasSize = UDim2.new(0, 0, 0, totalContentHeight)
+
+    return CodeListGui
+end
+
+
+local function createMusicPlayerGUI()
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+    
+    if MusicGuiInstance and PlayerGui:FindFirstChild(MusicGuiInstance.Name) then
+        MusicGuiInstance.Enabled = true
+        return MusicGuiInstance
+    end
+    
+    local MusicGui = Instance.new("ScreenGui")
+    MusicGui.Name = "MusicPlayerGUI"
+    MusicGui.Parent = PlayerGui
+    MusicGui.IgnoreGuiInset = true
+    MusicGuiInstance = MusicGui 
+    MusicGui.Enabled = true 
+
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Name = "MusicFrame"
+    MainFrame.Size = UDim2.new(0, 530, 0, 40) 
+    MainFrame.Position = UDim2.new(0, 10, 0, 100) 
+    MainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30) 
+    MainFrame.BorderColor3 = Color3.fromRGB(255, 255, 0) 
+    MainFrame.BorderSizePixel = 2
+    MainFrame.ZIndex = 1 
+    MainFrame.Parent = MusicGui
+
+    local CloseButton = Instance.new("TextButton")
+    CloseButton.Name = "CloseButton"
+    CloseButton.Text = "❌"
+    CloseButton.Size = UDim2.new(0, 20, 0, 40)
+    CloseButton.Position = UDim2.new(1, -20, 0, 0)
+    CloseButton.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+    CloseButton.BackgroundTransparency = 0.2
+    CloseButton.TextColor3 = Color3.new(1, 1, 1)
+    CloseButton.Font = Enum.Font.SourceSansBold
+    CloseButton.TextSize = 16
+    CloseButton.ZIndex = 2 
+    CloseButton.Parent = MainFrame
+    
+    CloseButton.MouseButton1Click:Connect(function()
+        MusicGui.Enabled = false 
+        -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "Music Player GUIを非表示にしました。", Color = Color3.fromRGB(0, 200, 200), FontSize = Enum.FontSize.Size18 })
+    end)
+    
+    local UIListLayout = Instance.new("UIListLayout")
+    UIListLayout.FillDirection = Enum.FillDirection.Horizontal
+    UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+    UIListLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    UIListLayout.Padding = UDim.new(0, 5)
+    UIListLayout.Parent = MainFrame
+
+    local PlayStopButton = Instance.new("TextButton")
+    PlayStopButton.Name = "PlayStopButton"
+    PlayStopButton.Text = Music.IsPlaying and "⏸" or "▶️" 
+    PlayStopButton.Size = UDim2.new(0, 30, 1, -5) 
+    PlayStopButton.BackgroundColor3 = Music.IsPlaying and Color3.fromRGB(200, 0, 0) or Color3.fromRGB(0, 170, 0)
+    PlayStopButton.TextColor3 = Color3.new(1, 1, 1)
+    PlayStopButton.Font = Enum.Font.SourceSansBold
+    PlayStopButton.TextSize = 18
+    PlayStopButton.ZIndex = 3 
+    PlayStopButton.Parent = MainFrame
+
+    PlayStopButton.MouseButton1Click:Connect(function()
+        if Music.SoundId == "" or Music.SoundId == "rbxassetid://" then
+            -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "⚠ オーディオIDがロードされていません。", Color = Color3.new(1, 0, 0), FontSize = Enum.FontSize.Size18 })
+            return
+        end
+        
+        if Music.IsPlaying then
+            Music:Stop()
+            PlayStopButton.Text = "▶️"
+            PlayStopButton.BackgroundColor3 = Color3.fromRGB(0, 170, 0)
+            -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "オーディオを一時停止しました。", Color = Color3.fromRGB(200, 200, 0), FontSize = Enum.FontSize.Size18 })
+        else
+            Music:Play()
+            PlayStopButton.Text = "⏸"
+            PlayStopButton.BackgroundColor3 = Color3.fromRGB(200, 0, 0)
+            -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "オーディオを再生しました。", Color = Color3.fromRGB(0, 200, 0), FontSize = Enum.FontSize.Size18 })
+        end
+    end)
+
+
+    local LoadButton = Instance.new("TextButton")
+    LoadButton.Name = "LoadButton"
+    LoadButton.Text = "Load"
+    LoadButton.Size = UDim2.new(0, 40, 1, -5)
+    LoadButton.BackgroundColor3 = Color3.fromRGB(200, 100, 0)
+    LoadButton.TextColor3 = Color3.new(1, 1, 1)
+    LoadButton.Font = Enum.Font.SourceSansBold
+    LoadButton.TextSize = 12
+    LoadButton.ZIndex = 2 
+    LoadButton.Parent = MainFrame
+    
+    LoadButton.MouseButton1Click:Connect(function()
+        local id = IDInput.Text
+        loadAudio(id)
+    end)
+    
+    local IDInput = Instance.new("TextBox")
+    IDInput.Name = "AudioIDInput"
+    IDInput.PlaceholderText = "Audio ID"
+    IDInput.Text = CurrentAudioID
+    IDInput.Size = UDim2.new(0, 95, 1, -5) 
+    IDInput.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+    IDInput.TextColor3 = Color3.new(1, 1, 1)
+    IDInput.Font = Enum.Font.SourceSans
+    IDInput.TextSize = 14
+    IDInput.ZIndex = 2 
+    IDInput.Parent = MainFrame
+    
+    local CodeListButton = Instance.new("TextButton")
+    CodeListButton.Name = "CodeListButton"
+    CodeListButton.Text = "🎵"
+    CodeListButton.Size = UDim2.new(0, 30, 1, -5)
+    CodeListButton.BackgroundColor3 = Color3.fromRGB(0, 100, 150)
+    CodeListButton.TextColor3 = Color3.new(1, 1, 1)
+    CodeListButton.Font = Enum.Font.SourceSansBold
+    CodeListButton.TextSize = 18
+    CodeListButton.ZIndex = 2 
+    CodeListButton.Parent = MainFrame
+    
+    local DistortButton = Instance.new("TextButton")
+    DistortButton.Name = "DistortButton"
+    DistortButton.Text = "Distort: OFF"
+    DistortButton.Size = UDim2.new(0, 65, 1, -5)
+    DistortButton.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    DistortButton.TextColor3 = Color3.new(1, 1, 1)
+    DistortButton.Font = Enum.Font.SourceSansBold
+    DistortButton.TextSize = 12
+    DistortButton.ZIndex = 2 
+    DistortButton.Parent = MainFrame
+    
+    DistortButton.MouseButton1Click:Connect(function()
+        if DistortionEffect then
+            DistortionEffect:Destroy()
+            DistortionEffect = nil
+            DistortButton.Text = "Distort: OFF"
+            DistortButton.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+            -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "音割れモードをオフにしました。", Color = Color3.fromRGB(200, 200, 0), FontSize = Enum.FontSize.Size18 })
+        else
+            DistortionEffect = Instance.new("DistortionSoundEffect")
+            DistortionEffect.Level = 0.8 
+            DistortionEffect.Parent = Music 
+            DistortButton.Text = "Distort: ON"
+            DistortButton.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+            -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "音割れモードをオンにしました。", Color = Color3.fromRGB(255, 0, 0), FontSize = Enum.FontSize.Size18 })
+        end
+    end)
+    
+    CodeListButton.MouseButton1Click:Connect(function()
+        local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+        createCodeListGUI().Enabled = true 
+    end)
+
+    local VolumeSliderBase = Instance.new("Frame")
+    VolumeSliderBase.Name = "VolumeSliderBase"
+    VolumeSliderBase.Size = UDim2.new(0, 100, 0, 15) 
+    VolumeSliderBase.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+    VolumeSliderBase.ZIndex = 2 
+    VolumeSliderBase.Parent = MainFrame
+    
+    local VolumeSlider = Instance.new("Frame")
+    VolumeSlider.Name = "VolumeSlider"
+    VolumeSlider.Size = UDim2.new(1, 0, 1, 0)
+    VolumeSlider.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+    VolumeSlider.ZIndex = 2
+    VolumeSlider.Parent = VolumeSliderBase
+
+    local VolumeHandle = Instance.new("TextButton")
+    VolumeHandle.Name = "VolumeHandle"
+    
+    local maxMovableVolumeScale = 1 - HANDLE_SIZE_SCALE 
+
+    local function updateVolumeHandleText()
+        VolumeHandle.Text = string.format("%d%%", math.floor(Music.Volume * 100))
+        if Music.Volume > 1.0 then
+            VolumeHandle.BackgroundColor3 = Color3.fromRGB(255, math.max(0, 255 - Music.Volume * 50), 0) 
+        else
+            VolumeHandle.BackgroundColor3 = Color3.fromRGB(0, 200, 255)
+        end
+    end
+    
+    local initialVolumeRatio = Music.Volume / MAX_VOLUME
+    VolumeHandle.Size = UDim2.new(HANDLE_SIZE_SCALE, 0, 1, 0) 
+    VolumeHandle.Position = UDim2.new(initialVolumeRatio * maxMovableVolumeScale, 0, 0, 0) 
+    updateVolumeHandleText()
+    
+    VolumeHandle.TextColor3 = Color3.new(1, 1, 1)
+    VolumeHandle.Font = Enum.Font.SourceSans
+    VolumeHandle.TextSize = 12
+    VolumeHandle.ZIndex = 3 
+    VolumeHandle.Parent = VolumeSlider
+    VolumeHandle.Draggable = false 
+
+    local isVolumeDragging = false
+    local volumeInputChangedConnection = nil
+    
+    local function onVolumeInputChanged(input)
+        if isVolumeDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local sliderAbsPosition = VolumeSlider.AbsolutePosition
+            local sliderAbsSize = VolumeSlider.AbsoluteSize
+            local inputAbsX = input.Position.X
+            local relativeX = inputAbsX - sliderAbsPosition.X
+            local sliderWidth = sliderAbsSize.X
+            local clampedRelativeX = math.max(0, math.min(sliderWidth, relativeX))
+            local clampedScaleX = clampedRelativeX / sliderWidth 
+            local volumeRatio = clampedScaleX
+            
+            Music.Volume = math.max(0, math.min(MAX_VOLUME, volumeRatio * MAX_VOLUME))
+            updateVolumeHandleText()
+
+            local targetHandleLeftScale = math.max(0, math.min(maxMovableVolumeScale, clampedScaleX - HANDLE_SIZE_SCALE / 2))
+            VolumeHandle.Position = UDim2.new(targetHandleLeftScale, 0, 0, 0)
+        end
+    end
+    
+    VolumeHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            isVolumeDragging = true
+            volumeInputChangedConnection = UserInputService.InputChanged:Connect(onVolumeInputChanged)
+        end
+    end)
+    
+    UserInputService.InputEnded:Connect(function(input)
+        if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and isVolumeDragging then
+            isVolumeDragging = false
+            if volumeInputChangedConnection then
+                volumeInputChangedConnection:Disconnect()
+                volumeInputChangedConnection = nil
+            end
+            local volumeRatio = Music.Volume / MAX_VOLUME 
+            local targetLeftScale = volumeRatio * maxMovableVolumeScale 
+            VolumeHandle:TweenPosition(UDim2.new(targetLeftScale, 0, 0, 0), Enum.EasingDirection.Out, Enum.EasingStyle.Quad, 0.1, true)
+        end
+    end)
+
+    local RateSliderBase = Instance.new("Frame")
+    RateSliderBase.Name = "RateSliderBase"
+    RateSliderBase.Size = UDim2.new(0, 100, 0, 15) 
+    RateSliderBase.BackgroundColor3 = Color3.fromRGB(150, 100, 200) 
+    RateSliderBase.ZIndex = 2 
+    RateSliderBase.Parent = MainFrame
+    
+    local RateSlider = Instance.new("Frame")
+    RateSlider.Name = "RateSlider"
+    RateSlider.Size = UDim2.new(1, 0, 1, 0)
+    RateSlider.BackgroundColor3 = Color3.fromRGB(150, 100, 200)
+    RateSlider.ZIndex = 2
+    RateSlider.Parent = RateSliderBase
+
+    local RateHandle = Instance.new("TextButton")
+    RateHandle.Name = "RateHandle"
+    
+    local maxMovableRateScale = 1 - HANDLE_SIZE_SCALE 
+    local RateRange = MAX_RATE - MIN_RATE
+
+    local function updateRateHandleText()
+        RateHandle.Text = string.format("x%.1f", Music.PlaybackSpeed)
+        RateHandle.BackgroundColor3 = Color3.fromRGB(200, 150, 255) 
+    end
+    
+    local initialRateRatio = (Music.PlaybackSpeed - MIN_RATE) / RateRange
+    RateHandle.Size = UDim2.new(HANDLE_SIZE_SCALE, 0, 1, 0) 
+    RateHandle.Position = UDim2.new(initialRateRatio * maxMovableRateScale, 0, 0, 0) 
+    updateRateHandleText()
+    
+    RateHandle.TextColor3 = Color3.new(1, 1, 1)
+    RateHandle.Font = Enum.Font.SourceSans
+    RateHandle.TextSize = 12
+    RateHandle.ZIndex = 3 
+    RateHandle.Parent = RateSlider
+    RateHandle.Draggable = false 
+
+    local isRateDragging = false
+    local rateInputChangedConnection = nil
+    
+    local function onRateInputChanged(input)
+        if isRateDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local sliderAbsPosition = RateSlider.AbsolutePosition
+            local sliderAbsSize = RateSlider.AbsoluteSize
+            local inputAbsX = input.Position.X
+            local relativeX = inputAbsX - sliderAbsPosition.X
+            local sliderWidth = sliderAbsSize.X
+            local clampedRelativeX = math.max(0, math.min(sliderWidth, relativeX))
+            local clampedScaleX = clampedRelativeX / sliderWidth 
+            
+            local targetRate = MIN_RATE + (clampedScaleX * RateRange)
+            
+            Music.PlaybackSpeed = math.max(MIN_RATE, math.min(MAX_RATE, targetRate))
+            updateRateHandleText()
+
+            local targetHandleLeftScale = math.max(0, math.min(maxMovableRateScale, clampedScaleX - HANDLE_SIZE_SCALE / 2))
+            RateHandle.Position = UDim2.new(targetHandleLeftScale, 0, 0, 0)
+        end
+    end
+    
+    RateHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            isRateDragging = true
+            rateInputChangedConnection = UserInputService.InputChanged:Connect(onRateInputChanged)
+        end
+    end)
+    
+    UserInputService.InputEnded:Connect(function(input)
+        if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and isRateDragging then
+            isRateDragging = false
+            if rateInputChangedConnection then
+                rateInputChangedConnection:Disconnect()
+                rateInputChangedConnection = nil
+            end
+
+            local rateRatio = (Music.PlaybackSpeed - MIN_RATE) / RateRange
+            local targetLeftScale = rateRatio * maxMovableRateScale 
+            
+            RateHandle:TweenPosition(
+                UDim2.new(targetLeftScale, 0, 0, 0),
+                Enum.EasingDirection.Out,
+                Enum.EasingStyle.Quad,
+                0.1, 
+                true
+            )
+        end
+    end)
+    
+    return MusicGui
+end
+
+
+local function createWarpGUI()
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+    
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "ListWarpGUI"
+    ScreenGui.Parent = PlayerGui
+    ScreenGui.IgnoreGuiInset = true
+    ScreenGui.Enabled = true
+
+    local RelaunchMusicButton = Instance.new("TextButton")
+    RelaunchMusicButton.Name = "RelaunchMusic"
+    RelaunchMusicButton.Text = "🎵再表示" 
+    RelaunchMusicButton.Size = UDim2.new(0, 80, 0, 30)
+    RelaunchMusicButton.Position = UDim2.new(0, 10, 0, 60) 
+    RelaunchMusicButton.BackgroundColor3 = Color3.fromRGB(150, 150, 0)
+    RelaunchMusicButton.TextColor3 = Color3.new(1, 1, 1)
+    RelaunchMusicButton.Font = Enum.Font.SourceSans
+    RelaunchMusicButton.TextSize = 16
+    RelaunchMusicButton.ZIndex = 9 
+    RelaunchMusicButton.Parent = ScreenGui 
+    
+    RelaunchMusicButton.MouseButton1Click:Connect(function()
+        if MusicGuiInstance then MusicGuiInstance.Enabled = true else createMusicPlayerGUI() end
+        createCodeListGUI().Enabled = true 
+        
+        -- StarterGui:SetCore("ChatMakeSystemMessage", { Text = "全てのGUIを再表示しました。", Color = Color3.fromRGB(0, 255, 0), FontSize = Enum.FontSize.Size18 })
+    end)
+    
+    return ScreenGui 
+end
+
+
+-- ===================================================================
+-- 実行ブロック
+-- ===================================================================
+
+-- 1. 再表示ボタンGUIを作成
+createWarpGUI()
+
+-- 2. ミュージックプレイヤーGUIを初期表示
+createMusicPlayerGUI()
+
+-- 3. コードリストGUIを初期表示
+createCodeListGUI()
+
+-- 4. オーディオ永続化のセットアップ
+if LocalPlayer.Character then
+    setupAudioParent(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(setupAudioParent)
+
+-- StarterGui:SetCore("ChatMakeSystemMessage", { 
+--     Text = "音楽プレイヤーを起動しました。プリセットに新しい10曲を追加しました（計" .. #AUDIO_PRESETS .. "曲）。", 
+--     Color = Color3.fromRGB(0, 255, 255), 
+--     FontSize = Enum.FontSize.Size18 
+-- })
